@@ -1,11 +1,26 @@
 const cron = require("node-cron");
-const { Customer, ReminderLog } = require("../models");
+const connectDatabase = require("../config/database");
+const { Customer, ReminderLog, Settings } = require("../models");
 const { sendReminderEmail } = require("../services/email.service");
+const { createAdminNotifications } = require("../services/notification.service");
 const logger = require("../config/logger");
 
+const CRON_EXPRESSION = "0 9 * * *";
 const TIME_ZONE = "Asia/Dhaka";
-const REMINDER_DAYS = [7, 3, 1];
 const STALE_PENDING_MINUTES = 15;
+const QUERY_LOOKBACK_DAYS = 3;
+const QUERY_LOOKAHEAD_DAYS = 9;
+
+const DEFAULT_REMINDER_PREFERENCES = {
+  autoReminderEnabled: true,
+  remind7Days: true,
+  remind3Days: true,
+  remind1Day: true,
+  remindExpired: true,
+};
+
+let activeRunPromise = null;
+let scheduledTask = null;
 
 const getDateKey = (date) => {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -22,6 +37,26 @@ const getDaysUntilExpiry = (expiresAt, now = new Date()) => {
   const expiryDay = new Date(`${getDateKey(expiresAt)}T00:00:00Z`);
   const today = new Date(`${getDateKey(now)}T00:00:00Z`);
   return Math.round((expiryDay - today) / 86400000);
+};
+
+const loadEffectiveReminderPreferences = async () => {
+  const latestSettings = await Settings.findOne().sort({ updatedAt: -1 }).lean();
+  const saved = latestSettings?.reminders || {};
+  return {
+    autoReminderEnabled: saved.autoReminderEnabled ?? DEFAULT_REMINDER_PREFERENCES.autoReminderEnabled,
+    remind7Days: saved.remind7Days ?? DEFAULT_REMINDER_PREFERENCES.remind7Days,
+    remind3Days: saved.remind3Days ?? DEFAULT_REMINDER_PREFERENCES.remind3Days,
+    remind1Day: saved.remind1Day ?? DEFAULT_REMINDER_PREFERENCES.remind1Day,
+    remindExpired: saved.remindExpired ?? DEFAULT_REMINDER_PREFERENCES.remindExpired,
+  };
+};
+
+const getEnabledReminderDays = (prefs) => {
+  const days = [];
+  if (prefs.remind7Days) days.push(7);
+  if (prefs.remind3Days) days.push(3);
+  if (prefs.remind1Day) days.push(1);
+  return days;
 };
 
 const claimReminder = async (customer, reminderType, now) => {
@@ -80,19 +115,56 @@ const getReminderDetails = (daysUntilExpiry, customer) => {
   };
 };
 
-async function runRenewalReminderJob(now = new Date()) {
+async function executeRenewalReminderJob(now = new Date()) {
+  await connectDatabase();
+
+  const prefs = await loadEffectiveReminderPreferences();
+  if (!prefs.autoReminderEnabled) {
+    logger.info("Renewal reminder job skipped: auto-reminders are disabled in settings.");
+    return {
+      eligibleCount: 0,
+      duplicateSkipCount: 0,
+      sentCount: 0,
+      failedCount: 0,
+      skippedBecauseDisabled: true,
+    };
+  }
+
+  const enabledDays = getEnabledReminderDays(prefs);
+  if (enabledDays.length === 0 && !prefs.remindExpired) {
+    logger.info("Renewal reminder job skipped: all reminder intervals are disabled in settings.");
+    return {
+      eligibleCount: 0,
+      duplicateSkipCount: 0,
+      sentCount: 0,
+      failedCount: 0,
+      skippedBecauseDisabled: true,
+    };
+  }
+
+  // Use an indexed UTC date window that covers all Dhaka calendar offsets for [-1, 7] days.
+  const windowStart = new Date(now.getTime() - QUERY_LOOKBACK_DAYS * 86400000);
+  const windowEnd = new Date(now.getTime() + QUERY_LOOKAHEAD_DAYS * 86400000);
+
   const customers = await Customer.find({
-    expiresAt: { $ne: null },
+    expiresAt: { $gte: windowStart, $lte: windowEnd },
     email: { $exists: true, $ne: "" },
   }).select("_id fullName email expiresAt");
 
   let sentCount = 0;
+  let failedCount = 0;
   let eligibleCount = 0;
   let duplicateSkipCount = 0;
+  const sentCustomerNames = [];
 
   for (const customer of customers) {
+    const trimmedEmail = typeof customer.email === "string" ? customer.email.trim() : "";
+    if (!trimmedEmail) continue;
+
     const daysUntilExpiry = getDaysUntilExpiry(customer.expiresAt, now);
-    if (!REMINDER_DAYS.includes(daysUntilExpiry) && daysUntilExpiry !== -1) continue;
+    const matchesDay = enabledDays.includes(daysUntilExpiry);
+    const matchesExpired = prefs.remindExpired && daysUntilExpiry === -1;
+    if (!matchesDay && !matchesExpired) continue;
 
     eligibleCount += 1;
     const reminder = getReminderDetails(daysUntilExpiry, customer);
@@ -103,13 +175,15 @@ async function runRenewalReminderJob(now = new Date()) {
     }
 
     try {
-      const delivery = await sendReminderEmail(customer.email, reminder.message);
-      const recipient = customer.email.trim().toLowerCase();
-      const wasAccepted = delivery.accepted.some(
-        (address) => String(address).toLowerCase() === recipient,
+      const delivery = await sendReminderEmail(trimmedEmail, reminder.message);
+      const recipient = trimmedEmail.toLowerCase();
+      const acceptedList = Array.isArray(delivery?.accepted) ? delivery.accepted : [];
+      const rejectedList = Array.isArray(delivery?.rejected) ? delivery.rejected : [];
+      const wasAccepted = acceptedList.some(
+        (address) => String(address).trim().toLowerCase() === recipient,
       );
-      const wasRejected = delivery.rejected.some(
-        (address) => String(address).toLowerCase() === recipient,
+      const wasRejected = rejectedList.some(
+        (address) => String(address).trim().toLowerCase() === recipient,
       );
 
       if (!wasAccepted || wasRejected) {
@@ -121,10 +195,12 @@ async function runRenewalReminderJob(now = new Date()) {
         $unset: { error: 1 },
       });
       sentCount += 1;
+      sentCustomerNames.push(customer.fullName);
       logger.info(
-        `SMTP accepted ${reminder.type} renewal reminder for customer ${customer._id}; messageId=${delivery.messageId}`,
+        `SMTP accepted ${reminder.type} renewal reminder for customer ${customer._id}; messageId=${delivery?.messageId || "n/a"}`,
       );
     } catch (error) {
+      failedCount += 1;
       await ReminderLog.findByIdAndUpdate(log._id, {
         $set: { status: "failed", error: error.message },
       });
@@ -132,28 +208,101 @@ async function runRenewalReminderJob(now = new Date()) {
     }
   }
 
+  if (sentCount > 0 || failedCount > 0) {
+    const previewNames = sentCustomerNames.slice(0, 3).join(", ");
+    const extraCount = sentCustomerNames.length > 3 ? ` and ${sentCustomerNames.length - 3} more` : "";
+    const parts = [];
+    if (sentCount > 0) {
+      parts.push(`Sent ${sentCount} auto-reminder(s) (${previewNames}${extraCount}).`);
+    }
+    if (failedCount > 0) {
+      parts.push(`${failedCount} reminder(s) failed to send.`);
+    }
+
+    try {
+      await createAdminNotifications({
+        title: failedCount > 0 ? "Auto-reminders completed with errors" : "Auto-reminders sent",
+        content: parts.join(" "),
+        type: "auto-reminder",
+        priority: failedCount > 0 ? "high" : "medium",
+      });
+    } catch (notifyError) {
+      logger.error(`Failed to create reminder notification: ${notifyError.message}`);
+    }
+  }
+
   logger.info(
-    `Renewal reminder job finished. Eligible: ${eligibleCount}, duplicate skips: ${duplicateSkipCount}, emails accepted: ${sentCount}`,
+    `Renewal reminder job finished. Eligible: ${eligibleCount}, duplicate skips: ${duplicateSkipCount}, emails accepted: ${sentCount}, failed: ${failedCount}`,
   );
-  return sentCount;
+  return {
+    eligibleCount,
+    duplicateSkipCount,
+    sentCount,
+    failedCount,
+    skippedBecauseDisabled: false,
+  };
+}
+
+function runRenewalReminderJob(now = new Date()) {
+  if (activeRunPromise) {
+    logger.warn("Renewal reminder job is already running; joining active execution.");
+    return activeRunPromise;
+  }
+
+  activeRunPromise = executeRenewalReminderJob(now).finally(() => {
+    activeRunPromise = null;
+  });
+
+  return activeRunPromise;
 }
 
 function startRenewalReminderJob() {
-  const task = cron.schedule(
-    "0 9 * * *",
+  if (scheduledTask) {
+    return scheduledTask;
+  }
+
+  scheduledTask = cron.schedule(
+    CRON_EXPRESSION,
     () => {
       runRenewalReminderJob().catch((error) => {
         logger.error(`Renewal reminder job failed: ${error.message}`);
       });
     },
-    { timezone: TIME_ZONE },
+    {
+      timezone: TIME_ZONE,
+      name: "renewal-reminder-daily",
+      noOverlap: true,
+    },
   );
 
-  logger.info("Renewal reminder job scheduled daily at 09:00 Asia/Dhaka");
-  return task;
+  scheduledTask.on("execution:failed", (context) => {
+    logger.error(
+      `Scheduled renewal reminder execution failed: ${context?.error?.message || "Unknown error"}`,
+    );
+  });
+
+  const nextRun = scheduledTask.getNextRun();
+  logger.info(
+    `Renewal reminder job scheduled daily at 09:00 ${TIME_ZONE}${nextRun ? ` (next run: ${nextRun.toISOString()})` : ""}`,
+  );
+  return scheduledTask;
+}
+
+async function stopRenewalReminderJob() {
+  if (!scheduledTask) return;
+  const taskToStop = scheduledTask;
+  scheduledTask = null;
+  await taskToStop.destroy();
+  logger.info("Renewal reminder job stopped");
 }
 
 module.exports = {
+  CRON_EXPRESSION,
+  TIME_ZONE,
+  getDateKey,
+  getDaysUntilExpiry,
+  getReminderDetails,
   startRenewalReminderJob,
+  stopRenewalReminderJob,
   runRenewalReminderJob,
 };
