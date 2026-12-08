@@ -7,17 +7,58 @@ import StatCard from "@/components/ui/StatCard";
 import Button from "@/components/ui/Button";
 import { useCustomers } from "@/context/CustomerContext";
 import { dashboardStats } from "@/data/customers";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import RenewalModal from "@/components/ui/RenewalModal";
 import ReminderModal from "@/components/ui/ReminderModal";
 import { AlertTriangle, MessageCircle, Search } from "lucide-react";
 import { dashboardService } from "@/services/dashboardService";
+import { AUTH_CHANGED_EVENT, getAuth } from "@/services/apiClient";
+
+const emptySubscribe = () => () => {};
+
+function subscribeToAuth(callback) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(AUTH_CHANGED_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(AUTH_CHANGED_EVENT, callback);
+  };
+}
+
+function getUserInitialsSnapshot() {
+  const fullName = getAuth()?.user?.fullName || getAuth()?.user?.email || "Admin";
+  return (
+    fullName
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0] || "")
+      .join("")
+      .toUpperCase() || "AD"
+  );
+}
 
 export default function DashboardPage() {
   const { customers, showToast, renewCustomer, sendReminder } = useCustomers();
   const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [modal, setModal] = useState(null);
   const [remoteStats, setRemoteStats] = useState(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
+  const userInitials = useSyncExternalStore(subscribeToAuth, getUserInitialsSnapshot, () => "AD");
+
+  const now = isClient ? new Date() : null;
+  const dateLabels = now
+    ? {
+        short: now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }),
+        full: `${now.toLocaleDateString("en-US", {
+          weekday: "long",
+          month: "long",
+          day: "numeric",
+          year: "numeric",
+        })} · Here is who needs your attention today`,
+      }
+    : { short: "Today", full: "Here is who needs your attention today" };
 
   useEffect(() => {
     let active = true;
@@ -35,14 +76,23 @@ export default function DashboardPage() {
     };
   }, [showToast]);
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchesSearch = (customer) =>
+    !normalizedQuery ||
+    [customer.name, customer.email, customer.phone]
+      .filter(Boolean)
+      .some((value) => value.toLowerCase().includes(normalizedQuery));
+
   const expiringCustomers = customers
     .filter((customer) => customer.status === "Expiring soon")
     .sort((a, b) => a.daysLeft - b.daysLeft);
   const expiredCustomers = customers.filter((customer) => customer.status === "Expired");
+  const visibleExpiringCustomers = expiringCustomers.filter(matchesSearch);
+  const visibleExpiredCustomers = expiredCustomers.filter(matchesSearch);
   const activeCount = customers.filter((customer) => customer.status === "Active").length;
   const attentionCount = expiringCustomers.length + expiredCustomers.length;
 
-  const dashboardExpiringCustomers = expiringCustomers.map((customer) => ({
+  const dashboardExpiringCustomers = visibleExpiringCustomers.map((customer) => ({
     ...customer,
     remaining: customer.badge,
     daysColor: "bg-amber-100 text-amber-800",
@@ -70,11 +120,11 @@ export default function DashboardPage() {
         {/* ---------------- MOBILE HEADER ---------------- */}
         <div className="md:hidden flex items-center justify-between mb-2">
           <div>
-            <p className="text-xs text-slate-500 font-medium">Mon, Oct 5</p>
+            <p className="text-xs text-slate-500 font-medium">{dateLabels.short}</p>
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight mt-1">Dashboard</h1>
           </div>
           <div className="w-10 h-10 rounded-full bg-[#eef2ff] text-[#5b45e0] flex items-center justify-center font-bold text-sm">
-            AO
+            {userInitials}
           </div>
         </div>
 
@@ -83,7 +133,7 @@ export default function DashboardPage() {
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Dashboard</h1>
             <p className="text-xs text-slate-500 mt-1">
-              Monday, October 5, 2026 · Here is who needs your attention today
+              {dateLabels.full}
             </p>
           </div>
 
@@ -94,6 +144,8 @@ export default function DashboardPage() {
               </span>
               <input
                 type="text"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Search name, phone or email"
                 className="pl-9 pr-4 py-2 bg-white border border-slate-200 rounded-xl text-xs w-64 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition-all"
               />
@@ -240,7 +292,7 @@ export default function DashboardPage() {
               </div>
 
               <div className="space-y-3">
-                {expiredCustomers.map((c) => (
+                {visibleExpiredCustomers.map((c) => (
                   <div key={c.id} className="flex items-center justify-between p-3 rounded-xl border border-slate-100 hover:bg-slate-50 transition-colors">
                     <div className="flex items-center gap-3">
                       <span className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-xs">

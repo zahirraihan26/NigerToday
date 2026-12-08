@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/v1/cron/renewal-reminders",
-      "schedule": "22 6 * * *"
+      "schedule": "0 3 * * *"
     }
   ]
 }
