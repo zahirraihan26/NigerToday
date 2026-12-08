@@ -2,13 +2,17 @@ const app = require("./app");
 const config = require("./config/config");
 const logger = require("./config/logger");
 const connectDatabase = require("./config/database");
-const { startRenewalReminderJob } = require("./jobs/renewalReminder.job");
+const {
+  startRenewalReminderJob,
+  stopRenewalReminderJob,
+} = require("./jobs/renewalReminder.job");
 
 // My Local IP Address
 const myIp = process.env.BACKEND_IP;
 
 let server;
-const exitHandler = () => {
+const exitHandler = async () => {
+  await stopRenewalReminderJob().catch(() => {});
   if (server) {
     server.close(() => {
       logger.info("Server closed");
@@ -50,10 +54,19 @@ if (process.env.VERCEL) {
     })
     .catch(unexpectedErrorHandler);
 
-  process.on("SIGTERM", () => {
-    logger.info("SIGTERM received");
+  const shutdownGracefully = async (signal) => {
+    logger.info(`${signal} received`);
+    await stopRenewalReminderJob().catch(() => {});
     if (server) {
-      server.close();
+      server.close(() => {
+        logger.info("HTTP server closed");
+        process.exit(0);
+      });
+    } else {
+      process.exit(0);
     }
-  });
+  };
+
+  process.on("SIGTERM", () => shutdownGracefully("SIGTERM"));
+  process.on("SIGINT", () => shutdownGracefully("SIGINT"));
 }
