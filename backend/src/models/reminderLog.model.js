@@ -40,5 +40,6 @@ reminderLogSchema.index(
   { customerId: 1, expiresAt: 1, reminderType: 1 },
   { unique: true },
 );
+reminderLogSchema.index({ createdAt: -1 });
 
 module.exports = mongoose.model("ReminderLog", reminderLogSchema);

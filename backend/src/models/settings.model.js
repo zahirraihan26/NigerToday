@@ -2,9 +2,11 @@ const mongoose = require("mongoose");
 
 const reminderPreferencesSchema = new mongoose.Schema(
   {
+    autoReminderEnabled: { type: Boolean, default: true },
     remind7Days: { type: Boolean, default: true },
     remind3Days: { type: Boolean, default: true },
     remind1Day: { type: Boolean, default: true },
+    remindExpired: { type: Boolean, default: true },
   },
   { _id: false }
 );
