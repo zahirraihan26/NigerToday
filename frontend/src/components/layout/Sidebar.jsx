@@ -6,6 +6,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCustomers } from "@/context/CustomerContext";
 import Button from "@/components/ui/Button";
+import NotificationBell from "@/components/ui/NotificationBell";
+import { AUTH_CHANGED_EVENT, getAuth } from "@/services/apiClient";
 import { authService } from "@/services/authService";
 
 const LOGO_SRC = "/upload/bg_logo.png";
@@ -76,6 +78,30 @@ export default function Sidebar() {
   const router = useRouter();
   const { customers, showToast } = useCustomers();
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
+  const [currentUser, setCurrentUser] = useState({ fullName: "Admin", initials: "AD", role: "Administrator" });
+
+  useEffect(() => {
+    const syncUser = () => {
+      const user = getAuth()?.user;
+      const fullName = user?.fullName || user?.email || "Admin";
+      const initials = fullName
+        .trim()
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((part) => part[0] || "")
+        .join("")
+        .toUpperCase() || "AD";
+      setCurrentUser({
+        fullName,
+        initials,
+        role: user?.role === "admin" ? "Administrator" : "Business owner",
+      });
+    };
+
+    syncUser();
+    window.addEventListener(AUTH_CHANGED_EVENT, syncUser);
+    return () => window.removeEventListener(AUTH_CHANGED_EVENT, syncUser);
+  }, []);
 
   const expiringCount = customers.filter((c) => c.status === "Expiring soon").length;
   const expiredCount = customers.filter((c) => c.status === "Expired").length;
@@ -110,7 +136,7 @@ export default function Sidebar() {
       {/* ---------------- DESKTOP SIDEBAR ---------------- */}
       <aside className="hidden lg:flex w-64 bg-slate-100/70 border-r border-slate-200 flex-col justify-between p-4 shrink-0 min-h-0 h-full ">
         <div className="space-y-6">
-          <div className="px-2 py-2">
+          <div className="px-2 py-2 flex items-center justify-between gap-2">
             <div className="relative w-24 h-24">
               <Image
                 src={LOGO_SRC}
@@ -119,6 +145,7 @@ export default function Sidebar() {
                 className="object-contain object-left"
               />
             </div>
+            <NotificationBell variant="popover" />
           </div>
 
           <nav className="space-y-1 text-sm font-medium">
@@ -161,13 +188,13 @@ export default function Sidebar() {
 
         {/* User Profile & Logout Section */}
         <div className="pt-4 border-t border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-xs">
-              AD
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-xs shrink-0">
+              {currentUser.initials}
             </div>
-            <div className="text-xs">
-              <p className="font-semibold text-slate-800">Alex Owner</p>
-              <p className="text-slate-500">Business owner</p>
+            <div className="text-xs min-w-0">
+              <p className="font-semibold text-slate-800 truncate">{currentUser.fullName}</p>
+              <p className="text-slate-500">{currentUser.role}</p>
             </div>
           </div>
 
@@ -264,6 +291,8 @@ export default function Sidebar() {
             </div>
 
             <div className="space-y-1">
+              <NotificationBell variant="modal" />
+
               <Link
                 href="/expired"
                 onClick={() => setIsMoreMenuOpen(false)}
@@ -293,13 +322,13 @@ export default function Sidebar() {
             </div>
 
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-xs">
-                  AO
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-xs shrink-0">
+                  {currentUser.initials}
                 </div>
-                <div className="text-xs">
-                  <p className="font-semibold text-slate-800">Alex Owner</p>
-                  <p className="text-[10px] text-slate-500">Business owner</p>
+                <div className="text-xs min-w-0">
+                  <p className="font-semibold text-slate-800 truncate">{currentUser.fullName}</p>
+                  <p className="text-[10px] text-slate-500">{currentUser.role}</p>
                 </div>
               </div>
 

@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { customerService } from "@/services/customerService";
 import { renewalService } from "@/services/renewalService";
 import { AUTH_CHANGED_EVENT, getAuth } from "@/services/apiClient";
+import { triggerNotificationsRefresh } from "@/services/notificationService";
 import Toast from "@/components/ui/Toast";
 
 const CustomerContext = createContext(null);
@@ -97,6 +98,7 @@ export function CustomerProvider({ children }) {
 
     try {
       await refreshCustomers();
+      triggerNotificationsRefresh();
       showToast("Customer added", `${created.name} was successfully added.`, "success");
       return true;
     } catch (error) {
@@ -124,6 +126,7 @@ export function CustomerProvider({ children }) {
   const sendReminder = async (id, message) => {
     try {
       await customerService.sendReminder(id, message);
+      triggerNotificationsRefresh();
       showToast("Reminder sent", "The reminder email was sent successfully.", "success");
       return true;
     } catch (error) {
@@ -164,6 +167,7 @@ export function CustomerProvider({ children }) {
 
     try {
       await refreshCustomers();
+      triggerNotificationsRefresh();
       showToast("Subscription renewed", `${customer.name} was renewed.`, "success");
     } catch (error) {
       showToast(
