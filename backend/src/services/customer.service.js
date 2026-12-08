@@ -1,8 +1,10 @@
 const httpStatus = require("http-status");
-const { Customer,Renewal } = require("../models");
+const { Customer, Renewal, ReminderLog } = require("../models");
 const ApiError = require("../utils/ApiError");
 const mongoose = require("mongoose");
-const {sendReminderEmail} = require("./email.service")
+const {sendReminderEmail} = require("./email.service");
+const { createAdminNotifications } = require("./notification.service");
+const logger = require("../config/logger");
 
 
 
@@ -82,6 +84,7 @@ const deleteCustomer = async (customerId) => {
    await Promise.all([
       Customer.findByIdAndDelete(customerId),
       Renewal.deleteMany({ customerId }),
+      ReminderLog.deleteMany({ customerId }),
    ]);
 
    return null;
@@ -103,6 +106,18 @@ const sendReminderToCustomer = async(customerId,msgBody) => {
    }
 
    await sendReminderEmail(customer.email,msgBody);
+
+   try {
+      await createAdminNotifications({
+         title: "Reminder sent",
+         content: `Sent a reminder email to ${customer.fullName} (${customer.email}).`,
+         type: "manual-reminder",
+         priority: "low",
+      });
+   } catch (error) {
+      logger.error(`Failed to create manual reminder notification: ${error.message}`);
+   }
+
    return true;
 
 }
