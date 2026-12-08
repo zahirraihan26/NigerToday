@@ -45,4 +45,6 @@ const customerSchema = new mongoose.Schema(
   }
 );
 
+customerSchema.index({ expiresAt: 1 });
+
 module.exports = mongoose.model("Customers", customerSchema);
