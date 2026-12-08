@@ -9,4 +9,5 @@ module.exports.renewalService = require("./renewal.service");
 module.exports.dashboardService = require("./dashboard.service");
 
 module.exports.settingsService = require("./settings.service");
+module.exports.notificationService = require("./notification.service");
 
