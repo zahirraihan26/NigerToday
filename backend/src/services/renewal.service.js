@@ -1,5 +1,7 @@
 
 const { Customer, Renewal } = require("../models");
+const { createAdminNotifications } = require("./notification.service");
+const logger = require("../config/logger");
 
 const createRenewal = async (renewalData) => {
   const customer = await Customer.findById(renewalData.customerId);
@@ -13,6 +15,18 @@ const createRenewal = async (renewalData) => {
   customer.durationMonths = renewal.durationMonths;
   customer.expiresAt = renewal.periodEnd;
   await customer.save();
+
+  try {
+    const isInitial = renewal.type === "initial";
+    await createAdminNotifications({
+      title: isInitial ? "New subscription started" : "Subscription renewed",
+      content: `${customer.fullName}'s subscription was ${isInitial ? "activated" : "renewed"} for ${renewal.durationMonths} months.`,
+      type: isInitial ? "subscription-created" : "subscription-renewed",
+      priority: "low",
+    });
+  } catch (error) {
+    logger.error(`Failed to create renewal notification: ${error.message}`);
+  }
 
   return renewal;
 };
